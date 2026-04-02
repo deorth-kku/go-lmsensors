@@ -273,6 +273,7 @@ type featureRecord struct {
 	name    string
 	label   string
 	labeled bool
+	order   int
 	typ     LmSensorType
 	ignored bool
 	compute *computeRule
@@ -861,20 +862,13 @@ func discoverAdapters() map[int]string {
 }
 
 func discoverChips(adapters map[int]string, cfg configDB) ([]*chipRecord, error) {
-	root := filepath.Join(sysfsRoot, "class", "hwmon")
-	entries, err := os.ReadDir(root)
+	candidates, err := discoverChipCandidates()
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, ErrSensorKernel
+		return nil, err
 	}
 	var chips []*chipRecord
-	for _, entry := range entries {
-		if entry.Name() == "" {
-			continue
-		}
-		chip, err := discoverChip(filepath.Join(root, entry.Name()), adapters, cfg)
+	for _, candidate := range candidates {
+		chip, err := discoverChip(candidate, adapters, cfg)
 		if err != nil || chip == nil {
 			continue
 		}
@@ -882,6 +876,59 @@ func discoverChips(adapters map[int]string, cfg configDB) ([]*chipRecord, error)
 	}
 	sort.Slice(chips, func(i, j int) bool { return chips[i].name < chips[j].name })
 	return chips, nil
+}
+
+func discoverChipCandidates() ([]string, error) {
+	var candidates []string
+	seen := map[string]struct{}{}
+
+	add := func(path string) {
+		path = filepath.Clean(path)
+		if _, ok := seen[path]; ok {
+			return
+		}
+		seen[path] = struct{}{}
+		candidates = append(candidates, path)
+	}
+
+	classRoot := filepath.Join(sysfsRoot, "class", "hwmon")
+	entries, err := os.ReadDir(classRoot)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrSensorKernel
+		}
+	} else {
+		for _, entry := range entries {
+			if entry.Name() == "" {
+				continue
+			}
+			add(filepath.Join(classRoot, entry.Name()))
+		}
+	}
+
+	i2cRoot := filepath.Join(sysfsRoot, "bus", "i2c", "devices")
+	entries, err = os.ReadDir(i2cRoot)
+	if err == nil {
+		for _, entry := range entries {
+			if entry.Name() == "" {
+				continue
+			}
+			base := filepath.Join(i2cRoot, entry.Name())
+			hwmonRoot := filepath.Join(base, "hwmon")
+			hwmonEntries, err := os.ReadDir(hwmonRoot)
+			if err != nil {
+				continue
+			}
+			for _, hwmonEntry := range hwmonEntries {
+				if hwmonEntry.Name() == "" {
+					continue
+				}
+				add(filepath.Join(hwmonRoot, hwmonEntry.Name()))
+			}
+		}
+	}
+
+	return candidates, nil
 }
 
 func discoverChip(hwmonPath string, adapters map[int]string, cfg configDB) (*chipRecord, error) {
@@ -997,11 +1044,11 @@ func classifyDevice(devicePath string, adapters map[int]string, hasDevice bool) 
 				return bus.PCI, 0, addr, fallbackAdapter(bus.PCI, "")
 			}
 		}
-		if idx := strings.LastIndex(base, ":"); idx >= 0 {
-			addr, err := strconv.Atoi(base[idx+1:])
-			if err == nil && strings.Contains(lowerPath, "mdio_bus") {
-				return bus.MDIO, 0, addr, fallbackAdapter(bus.MDIO, "")
-			}
+	}
+	if idx := strings.LastIndex(base, ":"); idx >= 0 {
+		addr, err := strconv.Atoi(base[idx+1:])
+		if err == nil && strings.Contains(lowerPath, "mdio_bus") {
+			return bus.MDIO, 0, addr, fallbackAdapter(bus.MDIO, "")
 		}
 	}
 	if strings.Contains(lowerPath, string(filepath.Separator)+"hid"+string(filepath.Separator)) ||
@@ -1066,6 +1113,7 @@ func fallbackAdapter(t bus.Type, resolved string) string {
 type featureGroup struct {
 	name string
 	typ  LmSensorType
+	seq  int
 	subs []*subfeatureRecord
 }
 
@@ -1076,6 +1124,7 @@ func scanFeatures(dir string) ([]*featureRecord, bool) {
 	}
 	groups := map[string]*featureGroup{}
 	found := false
+	nextSeq := 0
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -1092,7 +1141,8 @@ func scanFeatures(dir string) ([]*featureRecord, bool) {
 		found = true
 		group := groups[parsed.feature]
 		if group == nil {
-			group = &featureGroup{name: parsed.feature, typ: parsed.featureType}
+			group = &featureGroup{name: parsed.feature, typ: parsed.featureType, seq: nextSeq}
+			nextSeq++
 			groups[parsed.feature] = group
 		}
 		group.subs = append(group.subs, &subfeatureRecord{
@@ -1117,6 +1167,7 @@ func scanFeatures(dir string) ([]*featureRecord, bool) {
 		features = append(features, &featureRecord{
 			name:  group.name,
 			label: label,
+			order: group.seq,
 			typ:   group.typ,
 			subs:  group.subs,
 		})
@@ -1125,7 +1176,10 @@ func scanFeatures(dir string) ([]*featureRecord, bool) {
 		}
 	}
 	sort.Slice(features, func(i, j int) bool {
-		return features[i].subs[0].typ < features[j].subs[0].typ
+		if features[i].subs[0].typ != features[j].subs[0].typ {
+			return features[i].subs[0].typ < features[j].subs[0].typ
+		}
+		return features[i].order < features[j].order
 	})
 	return features, true
 }

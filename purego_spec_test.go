@@ -102,6 +102,9 @@ func TestClassifyDeviceCases(t *testing.T) {
 		{"spi", "/sys/devices/pci0000:00/spi_master/spi1/spi1.0", true, want{typ: int(bus.SPI), busNr: 1, addr: 0, adapter: "SPI adapter"}},
 		{"pci", "/sys/devices/pci0000:00/0000:65:00.3", true, want{typ: int(bus.PCI), busNr: 0, addr: (0x0000 << 16) + (0x65 << 8) + (0x00 << 3) + 0x3, adapter: "PCI adapter"}},
 		{"hid", "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-4/1-4:1.0/0003:046D:C52B.0001/hidraw/hidraw0", true, want{typ: int(bus.HID), busNr: 0x0003, addr: 0x0001, adapter: "HID adapter"}},
+		{"mdio", "/sys/devices/platform/soc/1c30000.ethernet/mdio_bus/stmmac-0:01", true, want{typ: int(bus.MDIO), busNr: 0, addr: 1, adapter: "MDIO adapter"}},
+		{"scsi", "/sys/devices/pci0000:00/host2/target2:0:1/2:0:1:3", true, want{typ: int(bus.SCSI), busNr: 2, addr: (0 << 8) + (1 << 4) + 3, adapter: "SCSI adapter"}},
+		{"platform_suffix", "/sys/devices/platform/nct6775.656", true, want{typ: int(bus.ISA), busNr: 0, addr: 656, adapter: "ISA adapter"}},
 		{"acpi", "/sys/devices/LNXSYSTM:00/LNXSYBUS:00/acpi/ACPI0008:00", true, want{typ: int(bus.ACPI), busNr: 0, addr: 0, adapter: "ACPI interface"}},
 	}
 
@@ -130,6 +133,12 @@ label temp1 "a""b"
 `, &cfg, nil)
 	if !errors.Is(err, ErrSensorParse) {
 		t.Fatalf("adjacent quoted strings err = %v, want %v", err, ErrSensorParse)
+	}
+
+	cfg = configDB{busDecls: map[string]string{}}
+	err = parseConfigFile("x", "notakeyword temp1 nope", &cfg, nil)
+	if !errors.Is(err, ErrSensorParse) {
+		t.Fatalf("bad top-level token err = %v, want %v", err, ErrSensorParse)
 	}
 }
 
@@ -333,6 +342,202 @@ func TestSetValueMapsWriteErrorsToAccessW(t *testing.T) {
 	err = feat.SetValue(sf.TEMP_INPUT, 1)
 	if !errors.Is(err, ErrSensorAccessW) {
 		t.Fatalf("SetValue error = %v, want %v", err, ErrSensorAccessW)
+	}
+}
+
+func TestPreInitSemantics(t *testing.T) {
+	Cleanup()
+
+	var chips []string
+	for _, chip := range Chips {
+		chips = append(chips, chip.Name())
+	}
+	if len(chips) != 0 {
+		t.Fatalf("pre-init Chips = %v, want empty", chips)
+	}
+
+	sys, err := Get()
+	if err != nil {
+		t.Fatalf("pre-init Get error = %v", err)
+	}
+	if len(sys.Chips) != 0 {
+		t.Fatalf("pre-init Get chips = %v, want empty", keys(sys.Chips))
+	}
+
+	_, err = GetChip("tmp451-i2c-7-48")
+	if !errors.Is(err, ErrSensorChipName) {
+		t.Fatalf("pre-init GetChip err = %v, want %v", err, ErrSensorChipName)
+	}
+}
+
+func TestFallbackI2CDiscoveryRoot(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	mustMkdirAll(t, filepath.Join(root, "bus", "i2c", "devices", "i2c-7"))
+	mustWriteFile(t, filepath.Join(root, "bus", "i2c", "devices", "i2c-7", "name"), "Fallback Adapter\n", 0o644)
+
+	hwmon := filepath.Join(root, "bus", "i2c", "devices", "7-0048", "hwmon", "hwmon2")
+	device := filepath.Join(root, "devices", "pci0000:00", "0000:00:1f.4", "i2c-7", "7-0048")
+	mustMkdirAll(t, hwmon)
+	mustMkdirAll(t, device)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "tmp451\n", 0o644)
+	mustSymlink(t, device, filepath.Join(hwmon, "device"))
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("tmp451-i2c-7-48")
+	if err != nil {
+		t.Fatalf("GetChip() error = %v", err)
+	}
+	if chip.Path() != hwmon {
+		t.Fatalf("chip.Path() = %q, want %q", chip.Path(), hwmon)
+	}
+}
+
+func TestComputeRecursionAndDivZero(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	input := filepath.Join(root, "temp1_input")
+	mustWriteFile(t, input, "1000\n", 0o644)
+
+	feat := Feature{rec: &featureRecord{
+		name: "temp1",
+		compute: &computeRule{
+			fromProc: varExpr("temp1_input"),
+		},
+		subs: []*subfeatureRecord{{
+			name:          "temp1_input",
+			typ:           sf.TEMP_INPUT,
+			readable:      true,
+			computeMapped: true,
+			path:          input,
+		}},
+	}}
+
+	_, err := feat.evalCompute(feat.rec.compute.fromProc, 1, 7)
+	if !errors.Is(err, ErrSensorRecursion) {
+		t.Fatalf("recursion err = %v, want %v", err, ErrSensorRecursion)
+	}
+
+	_, err = binaryExpr{
+		op:    '/',
+		left:  numExpr(1),
+		right: numExpr(0),
+	}.eval(func(string, int) (float64, error) { return 0, nil }, 0)
+	if !errors.Is(err, ErrSensorDivZero) {
+		t.Fatalf("division err = %v, want %v", err, ErrSensorDivZero)
+	}
+}
+
+func TestSetValueAppliesInverseComputeAndScaling(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	mustMkdirAll(t, filepath.Join(root, "class", "hwmon", "hwmon0"))
+	mustWriteFile(t, filepath.Join(root, "class", "hwmon", "hwmon0", "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "class", "hwmon", "hwmon0", "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "chip \"acpitz-*\"\ncompute temp1 @+1, @-1\n", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("acpitz-virtual-0")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	var feat Feature
+	for _, f := range chip.Features {
+		feat = f
+		break
+	}
+	if err := feat.SetValue(sf.TEMP_INPUT, 43); err != nil {
+		t.Fatalf("SetValue error = %v", err)
+	}
+	got, err := os.ReadFile(feat.rec.subs[0].path)
+	if err != nil {
+		t.Fatalf("ReadFile writeback error = %v", err)
+	}
+	if string(got) != "42000" {
+		t.Fatalf("writeback = %q, want %q", string(got), "42000")
+	}
+}
+
+func TestBusRuleWithoutLiveAdapterIsIgnored(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	mustMkdirAll(t, filepath.Join(root, "class", "i2c-adapter", "i2c-7"))
+	mustWriteFile(t, filepath.Join(root, "class", "i2c-adapter", "i2c-7", "name"), "Real Adapter\n", 0o644)
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	device := filepath.Join(root, "devices", "pci0000:00", "0000:00:1f.4", "i2c-7", "7-0048")
+	mustMkdirAll(t, hwmon)
+	mustMkdirAll(t, device)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "tmp451\n", 0o644)
+	mustSymlink(t, device, filepath.Join(hwmon, "device"))
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "bus i2c-9 \"Missing Adapter\"\nchip \"tmp451-i2c-9-48\"\nlabel temp1 \"Should Not Apply\"\n", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("tmp451-i2c-7-48")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	for _, feat := range chip.Features {
+		if feat.Name() == "temp1" && feat.Label() != "temp1" {
+			t.Fatalf("label = %q, want default temp1 because bus rule should be ignored", feat.Label())
+		}
+	}
+}
+
+func TestFeatureIterationOrderIsDeterministicWithinFamily(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	mustMkdirAll(t, hwmon)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "coretemp\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp2_input"), "43000\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp3_input"), "44000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("coretemp-virtual-0")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	var names []string
+	for _, feat := range chip.Features {
+		names = append(names, feat.Name())
+	}
+	if !slices.Equal(names, []string{"temp1", "temp2", "temp3"}) {
+		t.Fatalf("feature order = %v, want deterministic discovery order tie-break", names)
 	}
 }
 
