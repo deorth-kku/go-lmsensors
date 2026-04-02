@@ -869,7 +869,7 @@ func discoverChips(adapters map[int]string, cfg configDB) ([]*chipRecord, error)
 	}
 	var chips []*chipRecord
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if entry.Name() == "" {
 			continue
 		}
 		chip, err := discoverChip(filepath.Join(root, entry.Name()), adapters, cfg)
