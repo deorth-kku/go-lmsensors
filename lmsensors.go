@@ -7,13 +7,14 @@
 package lmsensors
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -277,6 +278,7 @@ type featureRecord struct {
 	typ     LmSensorType
 	ignored bool
 	compute *computeRule
+	sets    map[sf.SubFeature]expr
 	subs    []*subfeatureRecord
 }
 
@@ -312,6 +314,7 @@ type configChipBlock struct {
 	labels   []labelRule
 	ignores  []ignoreRule
 	computes []computeRuleDecl
+	sets     []setRuleDecl
 }
 
 type labelRule struct {
@@ -332,6 +335,11 @@ type computeRuleDecl struct {
 type computeRule struct {
 	fromProc expr
 	toProc   expr
+}
+
+type setRuleDecl struct {
+	subfeature string
+	value      expr
 }
 
 type expr interface {
@@ -653,6 +661,11 @@ func (feat Feature) SetValue(sub sf.SubFeature, val float64) error {
 	if feat.rec == nil {
 		return setSensorErr{sensorErr{sub: sub, cerr: int32(ErrSensorNoEntry)}}
 	}
+	if setVal, ok, err := feat.applySetRule(sub); err != nil {
+		return setSensorErr{sensorErr{sub: sub, cerr: int32(sensorErrCode(err))}}
+	} else if ok {
+		val = setVal
+	}
 	subrec := feat.subByType(sub)
 	if subrec == nil {
 		return setSensorErr{sensorErr{sub: sub, cerr: int32(ErrSensorNoEntry)}}
@@ -672,6 +685,21 @@ func (feat Feature) SetValue(sub sf.SubFeature, val float64) error {
 		return setSensorErr{sensorErr{sub: sub, cerr: int32(ioWriteErrCode(err))}}
 	}
 	return nil
+}
+
+func (feat Feature) applySetRule(sub sf.SubFeature) (float64, bool, error) {
+	if feat.rec == nil || feat.rec.sets == nil {
+		return 0, false, nil
+	}
+	e, ok := feat.rec.sets[sub]
+	if !ok {
+		return 0, false, nil
+	}
+	v, err := feat.evalCompute(e, 0, 1)
+	if err != nil {
+		return 0, false, err
+	}
+	return v, true, nil
 }
 
 func (feat Feature) FirstValue() (sub sf.SubFeature, val float64, err error) {
@@ -874,7 +902,9 @@ func discoverChips(adapters map[int]string, cfg configDB) ([]*chipRecord, error)
 		}
 		chips = append(chips, chip)
 	}
-	sort.Slice(chips, func(i, j int) bool { return chips[i].name < chips[j].name })
+	slices.SortFunc(chips, func(a, b *chipRecord) int {
+		return cmp.Compare(a.name, b.name)
+	})
 	return chips, nil
 }
 
@@ -1159,7 +1189,9 @@ func scanFeatures(dir string) ([]*featureRecord, bool) {
 	}
 	features := make([]*featureRecord, 0, len(groups))
 	for _, group := range groups {
-		sort.Slice(group.subs, func(i, j int) bool { return group.subs[i].typ < group.subs[j].typ })
+		slices.SortFunc(group.subs, func(a, b *subfeatureRecord) int {
+			return cmp.Compare(a.typ, b.typ)
+		})
 		label := group.name
 		if raw, err := os.ReadFile(filepath.Join(dir, group.name+"_label")); err == nil {
 			label = strings.TrimSuffix(string(raw), "\n")
@@ -1169,17 +1201,18 @@ func scanFeatures(dir string) ([]*featureRecord, bool) {
 			label: label,
 			order: group.seq,
 			typ:   group.typ,
+			sets:  map[sf.SubFeature]expr{},
 			subs:  group.subs,
 		})
 		for _, sub := range group.subs {
 			sub.feature = features[len(features)-1]
 		}
 	}
-	sort.Slice(features, func(i, j int) bool {
-		if features[i].subs[0].typ != features[j].subs[0].typ {
-			return features[i].subs[0].typ < features[j].subs[0].typ
+	slices.SortFunc(features, func(a, b *featureRecord) int {
+		if c := cmp.Compare(a.subs[0].typ, b.subs[0].typ); c != 0 {
+			return c
 		}
-		return features[i].order < features[j].order
+		return cmp.Compare(a.order, b.order)
 	})
 	return features, true
 }
@@ -1366,6 +1399,20 @@ func applyConfig(chip *chipRecord, cfg configDB) {
 				feat.compute = &computeRule{fromProc: rule.fromProc, toProc: rule.toProc}
 			}
 		}
+		for _, rule := range block.sets {
+			featureName, sub, ok := parseRuleSubfeatureName(rule.subfeature)
+			if !ok {
+				continue
+			}
+			if feat := chip.featureByName(featureName); feat != nil {
+				if feat.sets == nil {
+					feat.sets = map[sf.SubFeature]expr{}
+				}
+				if _, exists := feat.sets[sub]; !exists {
+					feat.sets[sub] = rule.value
+				}
+			}
+		}
 	}
 }
 
@@ -1440,7 +1487,7 @@ func configFiles() []string {
 				names = append(names, filepath.Join(configDir, entry.Name()))
 			}
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		files = append(files, names...)
 	}
 	return files
@@ -1526,6 +1573,16 @@ func parseConfigFile(_ string, content string, cfg *configDB, adapters map[int]s
 			if current == nil || len(fields) < 3 {
 				return ErrSensorParse
 			}
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "set"))
+			name, tail, ok := strings.Cut(rest, " ")
+			if !ok {
+				return ErrSensorParse
+			}
+			value, err := parseExpr(strings.TrimSpace(tail))
+			if err != nil {
+				return err
+			}
+			current.sets = append(current.sets, setRuleDecl{subfeature: name, value: value})
 		default:
 			return ErrSensorParse
 		}
@@ -1970,4 +2027,12 @@ func parseBusDeclID(id string) (int, error) {
 		return 0, ErrSensorBusName
 	}
 	return n, nil
+}
+
+func parseRuleSubfeatureName(name string) (string, sf.SubFeature, bool) {
+	parsed, ok := parseSysfsAttribute(name)
+	if !ok {
+		return "", 0, false
+	}
+	return parsed.feature, parsed.sub, true
 }

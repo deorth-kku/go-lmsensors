@@ -2,7 +2,7 @@ package main
 
 import (
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +32,7 @@ func main() {
 		for _, chip := range system.Chips {
 			chipIDs = append(chipIDs, chip.ID)
 		}
-		sort.Strings(chipIDs)
+		slices.Sort(chipIDs)
 
 		for _, chipID := range chipIDs {
 			chip := system.Chips[chipID]
@@ -41,7 +41,7 @@ func main() {
 			for _, sensor := range chip.Sensors {
 				sensorNames = append(sensorNames, sensor.GetName())
 			}
-			sort.Strings(sensorNames)
+			slices.Sort(sensorNames)
 
 			for _, s := range sensorNames {
 				reading := chip.Sensors[s]

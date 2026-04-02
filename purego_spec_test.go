@@ -140,6 +140,21 @@ label temp1 "a""b"
 	if !errors.Is(err, ErrSensorParse) {
 		t.Fatalf("bad top-level token err = %v, want %v", err, ErrSensorParse)
 	}
+
+	cfg = configDB{busDecls: map[string]string{}}
+	err = parseConfigFile("x", "chip \"a-*\"\nlabel temp1 \"line\\n\\tend\"\n", &cfg, nil)
+	if err != nil {
+		t.Fatalf("quoted escapes parse err = %v", err)
+	}
+	if got := cfg.chipBlocks[0].labels[0].value; got != "line\n\tend" {
+		t.Fatalf("quoted escapes = %q", got)
+	}
+
+	cfg = configDB{busDecls: map[string]string{}}
+	err = parseConfigFile("x", "chip \"a-*\"\ncompute temp1 @ + .4, 10.\n", &cfg, nil)
+	if !errors.Is(err, ErrSensorParse) {
+		t.Fatalf("invalid float err = %v, want %v", err, ErrSensorParse)
+	}
 }
 
 func TestFixtureDiscoveryConfigAndCompute(t *testing.T) {
@@ -402,6 +417,47 @@ func TestFallbackI2CDiscoveryRoot(t *testing.T) {
 	}
 }
 
+func TestSecondProbeFallsBackToDeviceDir(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	device := filepath.Join(root, "devices", "platform", "nct6775.656")
+	mustMkdirAll(t, hwmon)
+	mustMkdirAll(t, device)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "nct6775\n", 0o644)
+	mustSymlink(t, device, filepath.Join(hwmon, "device"))
+	mustWriteFile(t, filepath.Join(device, "temp1_input"), "30000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("nct6775-isa-0290")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	var feat Feature
+	for _, f := range chip.Features {
+		feat = f
+		break
+	}
+	val, err := feat.GetValue(sf.TEMP_INPUT)
+	if err != nil {
+		t.Fatalf("GetValue error = %v", err)
+	}
+	if val != 30 {
+		t.Fatalf("GetValue = %v, want 30", val)
+	}
+	if feat.rec.subs[0].path != filepath.Join(device, "temp1_input") {
+		t.Fatalf("subfeature path = %q, want device dir path", feat.rec.subs[0].path)
+	}
+}
+
 func TestComputeRecursionAndDivZero(t *testing.T) {
 	t.Parallel()
 
@@ -506,6 +562,320 @@ func TestBusRuleWithoutLiveAdapterIsIgnored(t *testing.T) {
 		if feat.Name() == "temp1" && feat.Label() != "temp1" {
 			t.Fatalf("label = %q, want default temp1 because bus rule should be ignored", feat.Label())
 		}
+	}
+}
+
+func TestConfigFilePrecedenceAndFallback(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	device := filepath.Join(root, "devices", "platform", "acpitz")
+	mustMkdirAll(t, hwmon)
+	mustMkdirAll(t, device)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "acpitz\n", 0o644)
+	mustSymlink(t, device, filepath.Join(hwmon, "device"))
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+	mustWriteFile(t, filepath.Join(root, "sensors.conf"), "chip \"acpitz-*\"\nlabel temp1 \"Alt Label\"\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors.d", "20-late.conf"), "chip \"acpitz-*\"\nlabel temp1 \"Dir Late\"\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors.d", "10-early.conf"), "chip \"acpitz-*\"\nlabel temp1 \"Dir Early\"\n", 0o644)
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("acpitz-isa-0000")
+	if err != nil {
+		chip, err = GetChip("acpitz-virtual-0")
+	}
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	for _, feat := range chip.Features {
+		if feat.Name() == "temp1" && feat.Label() != "Dir Late" {
+			t.Fatalf("label = %q, want Dir Late", feat.Label())
+		}
+	}
+}
+
+func TestSensors3PreferredOverSensorsConf(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	mustMkdirAll(t, hwmon)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "chip \"acpitz-*\"\nlabel temp1 \"Primary\"\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors.conf"), "chip \"acpitz-*\"\nlabel temp1 \"Alt\"\n", 0o644)
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("acpitz-virtual-0")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	for _, feat := range chip.Features {
+		if feat.Name() == "temp1" && feat.Label() != "Primary" {
+			t.Fatalf("label = %q, want Primary", feat.Label())
+		}
+	}
+}
+
+func TestExistingUnreadableConfigPathFailsInit(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	mustMkdirAll(t, filepath.Join(root, "class", "hwmon", "hwmon0"))
+	mustWriteFile(t, filepath.Join(root, "class", "hwmon", "hwmon0", "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "class", "hwmon", "hwmon0", "temp1_input"), "42000\n", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors3.conf"))
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	err := Init()
+	if !errors.Is(err, ErrSensorParse) {
+		t.Fatalf("Init err = %v, want %v", err, ErrSensorParse)
+	}
+}
+
+func TestSysfsLabelTrimsSingleTrailingNewlineOnly(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	mustMkdirAll(t, hwmon)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_label"), "Label With Space \n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("acpitz-virtual-0")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	for _, feat := range chip.Features {
+		if feat.Name() == "temp1" && feat.Label() != "Label With Space " {
+			t.Fatalf("label = %q, want preserved trailing space", feat.Label())
+		}
+	}
+}
+
+func TestComputeDoesNotAffectAlarmSubfeatures(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	mustMkdirAll(t, hwmon)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_alarm"), "1\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "chip \"acpitz-*\"\ncompute temp1 @+1, @-1\n", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("acpitz-virtual-0")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	var feat Feature
+	for _, f := range chip.Features {
+		feat = f
+		break
+	}
+
+	input, err := feat.GetValue(sf.TEMP_INPUT)
+	if err != nil {
+		t.Fatalf("GetValue input err = %v", err)
+	}
+	if input != 43 {
+		t.Fatalf("GetValue input = %v, want 43", input)
+	}
+
+	alarm, err := feat.GetValue(sf.TEMP_ALARM)
+	if err != nil {
+		t.Fatalf("GetValue alarm err = %v", err)
+	}
+	if alarm != 1 {
+		t.Fatalf("GetValue alarm = %v, want raw alarm 1", alarm)
+	}
+}
+
+func TestLatestWinsIndependentlyByRuleKind(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	device := filepath.Join(root, "devices", "pci0000:00", "0000:00:1f.4", "i2c-7", "7-0048")
+	mustMkdirAll(t, filepath.Join(root, "class", "i2c-adapter", "i2c-7"))
+	mustWriteFile(t, filepath.Join(root, "class", "i2c-adapter", "i2c-7", "name"), "Fixture Adapter\n", 0o644)
+	mustMkdirAll(t, hwmon)
+	mustMkdirAll(t, device)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "tmp451\n", 0o644)
+	mustSymlink(t, device, filepath.Join(hwmon, "device"))
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "fan1_input"), "1000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), `
+chip "tmp451-*"
+    label temp1 "Old"
+    compute temp1 @+10, @-10
+    set temp1_input 60
+
+chip "tmp451-i2c-7-48"
+    ignore fan1
+
+chip "tmp451-*"
+    label temp1 "New"
+    set temp1_input 52
+`, 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("tmp451-i2c-7-48")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	var labels []string
+	var tempFeat Feature
+	for _, feat := range chip.Features {
+		labels = append(labels, feat.Label())
+		if feat.Name() == "temp1" {
+			tempFeat = feat
+		}
+	}
+	if !slices.Contains(labels, "New") {
+		t.Fatalf("labels = %v, want latest label", labels)
+	}
+	if slices.Contains(labels, "fan1") {
+		t.Fatalf("labels = %v, want ignore to still apply", labels)
+	}
+	val, err := tempFeat.GetValue(sf.TEMP_INPUT)
+	if err != nil {
+		t.Fatalf("GetValue error = %v", err)
+	}
+	if val != 52 {
+		t.Fatalf("GetValue = %v, want compute from earlier matching block still active", val)
+	}
+	if err := tempFeat.SetValue(sf.TEMP_INPUT, 1); err != nil {
+		t.Fatalf("SetValue error = %v", err)
+	}
+	got, err := os.ReadFile(tempFeat.rec.subs[0].path)
+	if err != nil {
+		t.Fatalf("ReadFile error = %v", err)
+	}
+	if string(got) != "42000" {
+		t.Fatalf("writeback = %q, want set latest + compute-toProc => 42000", string(got))
+	}
+}
+
+func TestGetAggregatesReadErrorsButReturnsPartialData(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon0 := filepath.Join(root, "class", "hwmon", "hwmon0")
+	hwmon1 := filepath.Join(root, "class", "hwmon", "hwmon1")
+	mustMkdirAll(t, hwmon0)
+	mustMkdirAll(t, hwmon1)
+	mustWriteFile(t, filepath.Join(hwmon0, "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon0, "temp1_input"), "42000\n", 0o000)
+	mustWriteFile(t, filepath.Join(hwmon1, "name"), "nvme\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon1, "temp1_input"), "55000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), "", 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	sys, err := Get()
+	if err == nil {
+		t.Fatalf("Get error = nil, want aggregated error")
+	}
+	if !errors.Is(err, ErrSensorAccessR) {
+		t.Fatalf("Get error = %v, want ErrSensorAccessR match", err)
+	}
+	var se SensorErr
+	if !errors.As(err, &se) {
+		t.Fatalf("Get error = %v, want SensorErr", err)
+	}
+	if se.SubFeature() != sf.TEMP_INPUT || se.Code() != ErrSensorAccessR {
+		t.Fatalf("SensorErr = (%v,%v)", se.SubFeature(), se.Code())
+	}
+	if _, ok := sys.Chips["nvme-virtual-0"]; !ok {
+		t.Fatalf("partial data missing healthy chip: %v", keys(sys.Chips))
+	}
+	if _, ok := sys.Chips["acpitz-virtual-0"]; !ok {
+		t.Fatalf("partial data missing failing chip: %v", keys(sys.Chips))
+	}
+}
+
+func TestSetRuleAppliesExpressionOnWrite(t *testing.T) {
+	root := t.TempDir()
+	restore := withTestRoots(t, root)
+	defer restore()
+
+	hwmon := filepath.Join(root, "class", "hwmon", "hwmon0")
+	mustMkdirAll(t, hwmon)
+	mustWriteFile(t, filepath.Join(hwmon, "name"), "acpitz\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_input"), "42000\n", 0o644)
+	mustWriteFile(t, filepath.Join(hwmon, "temp1_max"), "50000\n", 0o644)
+	mustWriteFile(t, filepath.Join(root, "sensors3.conf"), `
+chip "acpitz-*"
+    set temp1_max temp1_input + 5
+`, 0o644)
+	mustMkdirAll(t, filepath.Join(root, "sensors.d"))
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+	defer Cleanup()
+
+	chip, err := GetChip("acpitz-virtual-0")
+	if err != nil {
+		t.Fatalf("GetChip error = %v", err)
+	}
+	var feat Feature
+	for _, f := range chip.Features {
+		feat = f
+		break
+	}
+
+	if err := feat.SetValue(sf.TEMP_MAX, 1); err != nil {
+		t.Fatalf("SetValue error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(hwmon, "temp1_max"))
+	if err != nil {
+		t.Fatalf("ReadFile error = %v", err)
+	}
+	if string(got) != "47" {
+		t.Fatalf("writeback = %q, want 47", string(got))
 	}
 }
 
