@@ -63,7 +63,7 @@ func TestFeature(t *testing.T) {
 		for _, feat := range chip.Features {
 			fmt.Println(chip.Name(), chip.Path(), feat.Name(), feat.Label(), feat.Type())
 			for sub, value := range feat.Values {
-				fmt.Println(sub, value)
+				fmt.Println(sub.String(), value)
 			}
 			fmt.Println()
 		}
@@ -86,7 +86,7 @@ func TestGetChip(t *testing.T) {
 		fmt.Println(nchip.Path())
 		for _, feat := range nchip.Features {
 			for sub, val := range feat.Values {
-				fmt.Println(sub, val)
+				fmt.Println(sub.String(), val)
 			}
 		}
 		fmt.Println()
