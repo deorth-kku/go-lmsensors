@@ -1,8 +1,5 @@
 package lmsensors
 
-// #include <sensors/error.h>
-// #cgo LDFLAGS: -lsensors
-import "C"
 import (
 	"fmt"
 	"iter"
@@ -22,7 +19,7 @@ type SensorErr interface {
 // To read its value, you can cast it into [SensorErr]
 type sensorErr struct {
 	sub  sf.SubFeature
-	cerr C.int
+	cerr int32
 }
 
 func (s sensorErr) SubFeature() sf.SubFeature {
@@ -79,19 +76,19 @@ func (s SensorErrCode) Error() string {
 }
 
 const (
-	ErrSensorWildcards SensorErrCode = -C.SENSORS_ERR_WILDCARDS // Wildcard found in chip name
-	ErrSensorNoEntry   SensorErrCode = -C.SENSORS_ERR_NO_ENTRY  // No such subfeature known
-	ErrSensorAccessR   SensorErrCode = -C.SENSORS_ERR_ACCESS_R  // Can't read
-	ErrSensorKernel    SensorErrCode = -C.SENSORS_ERR_KERNEL    // Kernel interface error
-	ErrSensorDivZero   SensorErrCode = -C.SENSORS_ERR_DIV_ZERO  // Divide by zero
-	ErrSensorChipName  SensorErrCode = -C.SENSORS_ERR_CHIP_NAME // Can't parse chip name
-	ErrSensorBusName   SensorErrCode = -C.SENSORS_ERR_BUS_NAME  // Can't parse bus name
-	ErrSensorParse     SensorErrCode = -C.SENSORS_ERR_PARSE     // General parse error
-	ErrSensorAccessW   SensorErrCode = -C.SENSORS_ERR_ACCESS_W  // Can't write
-	ErrSensorIO        SensorErrCode = -C.SENSORS_ERR_IO        // I/O error
-	ErrSensorRecursion SensorErrCode = -C.SENSORS_ERR_RECURSION // Evaluation recurses too deep
+	ErrSensorWildcards SensorErrCode = -1
+	ErrSensorNoEntry   SensorErrCode = -2
+	ErrSensorAccessR   SensorErrCode = -3
+	ErrSensorKernel    SensorErrCode = -4
+	ErrSensorDivZero   SensorErrCode = -5
+	ErrSensorChipName  SensorErrCode = -6
+	ErrSensorBusName   SensorErrCode = -7
+	ErrSensorParse     SensorErrCode = -8
+	ErrSensorAccessW   SensorErrCode = -9
+	ErrSensorIO        SensorErrCode = -10
+	ErrSensorRecursion SensorErrCode = -11
 
-	ErrSensorAny SensorErrCode = math.MaxInt32 // A special case for [sensorErr.Is] to always match
+	ErrSensorAny SensorErrCode = math.MaxInt32
 )
 
 type wrapError struct {
