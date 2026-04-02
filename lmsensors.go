@@ -247,6 +247,7 @@ var (
 	defaultConfigFile = "/etc/sensors3.conf"
 	altConfigFile     = "/etc/sensors.conf"
 	configDir         = "/etc/sensors.d"
+	statfsFunc        = unix.Statfs
 )
 
 type snapshot struct {
@@ -271,6 +272,7 @@ type featureRecord struct {
 	chip    *chipRecord
 	name    string
 	label   string
+	labeled bool
 	typ     LmSensorType
 	ignored bool
 	compute *computeRule
@@ -666,7 +668,7 @@ func (feat Feature) SetValue(sub sf.SubFeature, val float64) error {
 	}
 	raw := math.Round(val * scalingFactor(sub))
 	if err := os.WriteFile(subrec.path, []byte(strconv.FormatInt(int64(raw), 10)), 0); err != nil {
-		return setSensorErr{sensorErr{sub: sub, cerr: int32(ioErrCode(err))}}
+		return setSensorErr{sensorErr{sub: sub, cerr: int32(ioWriteErrCode(err))}}
 	}
 	return nil
 }
@@ -817,7 +819,7 @@ func checkSysfs() error {
 	if path == "" {
 		path = "/sys"
 	}
-	if err := unix.Statfs(path, &st); err != nil {
+	if err := statfsFunc(path, &st); err != nil {
 		return ErrSensorKernel
 	}
 	if uint64(st.Type) != 0x62656572 {
@@ -953,6 +955,7 @@ func classifyDevice(devicePath string, adapters map[int]string, hasDevice bool) 
 		return bus.VIRTUAL, 0, 0, fallbackAdapter(bus.VIRTUAL, "")
 	}
 	base := filepath.Base(devicePath)
+	lowerPath := strings.ToLower(devicePath)
 	if i := strings.Index(base, "-"); i > 0 {
 		busNr, err1 := strconv.Atoi(base[:i])
 		addr, err2 := strconv.ParseInt(base[i+1:], 16, 64)
@@ -982,50 +985,47 @@ func classifyDevice(devicePath string, adapters map[int]string, hasDevice bool) 
 			return bus.SCSI, host, (channel << 8) + (target << 4) + int(lun), fallbackAdapter(bus.SCSI, "")
 		}
 	}
-	if parts := strings.Split(base, ":"); len(parts) == 3 && strings.Contains(parts[2], ".") {
-		last := strings.SplitN(parts[2], ".", 2)
-		busNr, err1 := strconv.ParseInt(parts[0], 16, 64)
-		product, err2 := strconv.ParseInt(last[1], 16, 64)
-		if err1 == nil && err2 == nil {
-			return bus.HID, int(busNr), int(product), fallbackAdapter(bus.HID, "")
+	if parts := strings.Split(base, ":"); len(parts) == 3 {
+		sub := strings.SplitN(parts[2], ".", 2)
+		if len(sub) == 2 {
+			domain, err1 := strconv.ParseInt(parts[0], 16, 64)
+			b, err2 := strconv.ParseInt(parts[1], 16, 64)
+			slot, err3 := strconv.ParseInt(sub[0], 16, 64)
+			fn, err4 := strconv.ParseInt(sub[1], 16, 64)
+			if err1 == nil && err2 == nil && err3 == nil && err4 == nil {
+				addr := int((domain << 16) + (b << 8) + (slot << 3) + fn)
+				return bus.PCI, 0, addr, fallbackAdapter(bus.PCI, "")
+			}
 		}
-	}
-	if parts := strings.Split(base, ":"); len(parts) == 3 && parts[0] != "" {
 		if idx := strings.LastIndex(base, ":"); idx >= 0 {
 			addr, err := strconv.Atoi(base[idx+1:])
-			if err == nil && strings.Contains(devicePath, "mdio_bus") {
+			if err == nil && strings.Contains(lowerPath, "mdio_bus") {
 				return bus.MDIO, 0, addr, fallbackAdapter(bus.MDIO, "")
 			}
 		}
 	}
-	if parts := strings.Split(base, ":"); len(parts) == 3 || len(parts) == 4 {
-		var domain, b, slot, fn int64
-		var err error
-		if len(parts) == 3 {
-			sub := strings.SplitN(parts[2], ".", 2)
-			if len(sub) == 2 {
-				domain, err = strconv.ParseInt(parts[0], 16, 64)
-				if err == nil {
-					b, err = strconv.ParseInt(parts[1], 16, 64)
-				}
-				if err == nil {
-					slot, err = strconv.ParseInt(sub[0], 16, 64)
-				}
-				if err == nil {
-					fn, err = strconv.ParseInt(sub[1], 16, 64)
-				}
-				if err == nil {
-					addr := int((domain << 16) + (b << 8) + (slot << 3) + fn)
-					return bus.PCI, 0, addr, fallbackAdapter(bus.PCI, "")
-				}
+	if strings.Contains(lowerPath, string(filepath.Separator)+"hid"+string(filepath.Separator)) ||
+		strings.Contains(lowerPath, string(filepath.Separator)+"hidraw"+string(filepath.Separator)) {
+		hidBase := base
+		for _, part := range strings.Split(devicePath, string(filepath.Separator)) {
+			if parts := strings.Split(part, ":"); len(parts) == 3 && strings.Contains(parts[2], ".") {
+				hidBase = part
+			}
+		}
+		if parts := strings.Split(hidBase, ":"); len(parts) == 3 && strings.Contains(parts[2], ".") {
+			last := strings.SplitN(parts[2], ".", 2)
+			busNr, err1 := strconv.ParseInt(parts[0], 16, 64)
+			id, err2 := strconv.ParseInt(last[1], 16, 64)
+			if err1 == nil && err2 == nil {
+				return bus.HID, int(busNr), int(id), fallbackAdapter(bus.HID, "")
 			}
 		}
 	}
-	if strings.Contains(devicePath, string(filepath.Separator)+"acpi"+string(filepath.Separator)) {
+	if strings.Contains(lowerPath, string(filepath.Separator)+"acpi"+string(filepath.Separator)) {
 		return bus.ACPI, 0, 0, fallbackAdapter(bus.ACPI, "")
 	}
-	if strings.Contains(devicePath, string(filepath.Separator)+"platform"+string(filepath.Separator)) ||
-		strings.Contains(devicePath, string(filepath.Separator)+"of_platform"+string(filepath.Separator)) {
+	if strings.Contains(lowerPath, string(filepath.Separator)+"platform"+string(filepath.Separator)) ||
+		strings.Contains(lowerPath, string(filepath.Separator)+"of_platform"+string(filepath.Separator)) {
 		addr := 0
 		if idx := strings.LastIndexAny(base, ".:"); idx >= 0 && idx+1 < len(base) {
 			if n, err := strconv.Atoi(base[idx+1:]); err == nil {
@@ -1156,17 +1156,17 @@ func parseSysfsAttribute(name string) (parsedAttr, bool) {
 		}
 		channel, err := strconv.Atoi(channelText)
 		if err != nil || channel < 0 || channel > 1024 {
-			return parsedAttr{}, false
+			continue
 		}
 		if family.subtractOne {
 			channel--
 			if channel < 0 {
-				return parsedAttr{}, false
+				continue
 			}
 		}
 		sub, ok := family.suffixes[suffix]
 		if !ok {
-			return parsedAttr{}, false
+			continue
 		}
 		featureName := left
 		if family.prefix == "cpu" && suffix == "vid" {
@@ -1175,7 +1175,7 @@ func parseSysfsAttribute(name string) (parsedAttr, bool) {
 		return parsedAttr{
 			feature:       featureName,
 			featureType:   family.typ,
-			sub:           sf.SubFeature(uint32(sub) + uint32(channel)),
+			sub:           sub,
 			computeMapped: isComputeMapped(sub),
 		}, true
 	}
@@ -1280,6 +1280,16 @@ func ioErrCode(err error) SensorErrCode {
 	return ErrSensorIO
 }
 
+func ioWriteErrCode(err error) SensorErrCode {
+	if errors.Is(err, fs.ErrPermission) {
+		return ErrSensorAccessW
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrSensorNoEntry
+	}
+	return ErrSensorIO
+}
+
 func applyConfig(chip *chipRecord, cfg configDB) {
 	for i := len(cfg.chipBlocks) - 1; i >= 0; i-- {
 		block := cfg.chipBlocks[i]
@@ -1292,8 +1302,9 @@ func applyConfig(chip *chipRecord, cfg configDB) {
 			}
 		}
 		for _, rule := range block.labels {
-			if feat := chip.featureByName(rule.feature); feat != nil && feat.label == feat.name {
+			if feat := chip.featureByName(rule.feature); feat != nil && !feat.labeled {
 				feat.label = rule.value
+				feat.labeled = true
 			}
 		}
 		for _, rule := range block.computes {
@@ -1396,8 +1407,11 @@ func parseConfigFile(_ string, content string, cfg *configDB, adapters map[int]s
 		}
 		switch fields[0] {
 		case "bus":
-			if len(fields) != 3 || !strings.HasPrefix(fields[1], "i2c-") {
+			if len(fields) != 3 {
 				return ErrSensorBusName
+			}
+			if _, err := parseBusDeclID(fields[1]); err != nil {
+				return err
 			}
 			cfg.busDecls[fields[1]] = fields[2]
 		case "chip":
@@ -1541,6 +1555,9 @@ func readQuoted(s string) (string, string, error) {
 	for i < len(s) {
 		switch s[i] {
 		case '"':
+			if i+1 < len(s) && !strings.ContainsRune(" \t\r", rune(s[i+1])) {
+				return "", "", ErrSensorParse
+			}
 			return b.String(), s[i+1:], nil
 		case '\\':
 			i++
@@ -1720,11 +1737,11 @@ func (p *exprParser) parseIdentifier() (expr, error) {
 }
 
 func isIdentStart(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
 }
 
 func isIdentChar(b byte) bool {
-	return isIdentStart(b)
+	return isIdentStart(b) || (b >= '0' && b <= '9')
 }
 
 func (p *exprParser) parseNumber() (expr, error) {
@@ -1820,9 +1837,10 @@ func parseChipPattern(name string, allowWildcards bool) (chipPattern, error) {
 	switch {
 	case strings.HasPrefix(busPart, "i2c-"):
 		pat.busType = bus.I2C
-		if strings.TrimPrefix(busPart, "i2c-") == "*" {
+		busID := strings.TrimPrefix(busPart, "i2c-")
+		if busID == "*" {
 			pat.busNrAny = true
-		} else if n, err := strconv.Atoi(strings.TrimPrefix(busPart, "i2c-")); err == nil {
+		} else if n, err := strconv.Atoi(busID); err == nil {
 			pat.busNr = n
 		} else {
 			pat.configBusID = busPart
@@ -1887,4 +1905,15 @@ func splitChipTriplet(name string, marker string) (string, string, string) {
 		return "", "", ""
 	}
 	return left, right, addr
+}
+
+func parseBusDeclID(id string) (int, error) {
+	if !strings.HasPrefix(id, "i2c-") {
+		return 0, ErrSensorBusName
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(id, "i2c-"))
+	if err != nil {
+		return 0, ErrSensorBusName
+	}
+	return n, nil
 }
