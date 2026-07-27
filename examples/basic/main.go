@@ -2,14 +2,13 @@ package main
 
 import (
 	"fmt"
-
-	"github.com/mt-inside/go-usvc"
+	"log/slog"
 
 	"github.com/mt-inside/go-lmsensors"
 )
 
 func main() {
-	log := usvc.GetLogger(false)
+	log := slog.Default()
 
 	if err := lmsensors.Init(); err != nil {
 		panic(err)
@@ -17,7 +16,7 @@ func main() {
 
 	sensors, err := lmsensors.Get()
 	if err != nil {
-		log.Error(err, "Can't get sensor readings")
+		log.Error("Can't get sensor readings", "err", err)
 	}
 
 	for _, chip := range sensors.Chips {

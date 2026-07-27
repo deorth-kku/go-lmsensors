@@ -844,11 +844,7 @@ func buildSnapshot() (*snapshot, error) {
 
 func checkSysfs() error {
 	var st unix.Statfs_t
-	path := sysfsRoot
-	if path == "" {
-		path = "/sys"
-	}
-	if err := statfsFunc(path, &st); err != nil {
+	if err := statfsFunc(sysfsRoot, &st); err != nil {
 		return ErrSensorKernel
 	}
 	if uint64(st.Type) != 0x62656572 {

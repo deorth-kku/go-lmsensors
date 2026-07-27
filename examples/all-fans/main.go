@@ -1,19 +1,22 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/mt-inside/go-usvc"
 
 	"github.com/mt-inside/go-lmsensors"
 )
 
 func main() {
-	log := usvc.GetLogger(false)
-	signalCh := usvc.InstallSignalHandlers(log)
+	log := slog.Default()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, os.Kill)
+	defer stop()
 
 	if err := lmsensors.Init(); err != nil {
 		panic(err)
@@ -22,7 +25,7 @@ func main() {
 	for {
 		system, err := lmsensors.Get()
 		if err != nil {
-			log.Error(err, "Can't get sensor readings")
+			log.Error("Can't get sensor readings", "err", err)
 			os.Exit(1)
 		}
 
@@ -52,10 +55,10 @@ func main() {
 			}
 		}
 
-		usvc.PrintUpdateLn(strings.Join(ss, "\t"))
+		fmt.Println(strings.Join(ss, "\t"))
 
 		select {
-		case <-signalCh:
+		case <-ctx.Done():
 			return
 		case <-time.After(1 * time.Second):
 			continue
