@@ -6,7 +6,7 @@ import (
 	"math"
 	"strings"
 
-	sf "github.com/mt-inside/go-lmsensors/subfeature"
+	sf "github.com/deorth-kku/go-lmsensors/subfeature"
 )
 
 type SensorErr interface {

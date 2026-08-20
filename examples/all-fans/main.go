@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mt-inside/go-lmsensors"
+	"github.com/deorth-kku/go-lmsensors"
 )
 
 func main() {

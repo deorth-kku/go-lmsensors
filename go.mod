@@ -1,4 +1,4 @@
-module github.com/mt-inside/go-lmsensors
+module github.com/deorth-kku/go-lmsensors
 
 go 1.25.0
 

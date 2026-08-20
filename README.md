@@ -1,10 +1,10 @@
 # go-lmsensors
 Linux hardware sensor monitoring in Go.
 
-[![Checks](https://github.com/mt-inside/go-lmsensors/actions/workflows/checks.yaml/badge.svg)](https://github.com/mt-inside/go-lmsensors/actions/workflows/checks.yaml)
-[![GitHub Issues](https://img.shields.io/github/issues-raw/mt-inside/go-lmsensors)](https://github.com/mt-inside/go-lmsensors/issues)
+[![Checks](https://github.com/deorth-kku/go-lmsensors/actions/workflows/checks.yaml/badge.svg)](https://github.com/deorth-kku/go-lmsensors/actions/workflows/checks.yaml)
+[![GitHub Issues](https://img.shields.io/github/issues-raw/deorth-kku/go-lmsensors)](https://github.com/deorth-kku/go-lmsensors/issues)
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/mt-inside/go-lmsensors.svg)](https://pkg.go.dev/github.com/mt-inside/go-lmsensors)
+[![Go Reference](https://pkg.go.dev/badge/github.com/deorth-kku/go-lmsensors.svg)](https://pkg.go.dev/github.com/deorth-kku/go-lmsensors)
 
 Uses the [lm-sensors](https://github.com/lm-sensors/lm-sensors) (linux monitoring sensors) pacakge, on top of the [hwmon](https://hwmon.wiki.kernel.org) kernel feature.
 
@@ -15,7 +15,7 @@ Uses the [lm-sensors](https://github.com/lm-sensors/lm-sensors) (linux monitorin
 * Configure _lm-sensors_
   * Run `sensors-detect`
   * Make any [necessary adjustments](https://hwmon.wiki.kernel.org/faq) to the [configuration](https://linux.die.net/man/5/sensors3.conf) in `/etc/sensors3.conf`, using `/etc/sensors.d/*`
-* `go get github.com/mt-inside/go-lmsensors`
+* `go get github.com/deorth-kku/go-lmsensors`
 
 ## How it works
 This module links against the C-language `libsensors` and calls it to get sensor readings from the hwmon kernel subsystem (which it reads from sysfs).
@@ -35,7 +35,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/mt-inside/go-lmsensors"
+	"github.com/deorth-kku/go-lmsensors"
 )
 
 func main() {

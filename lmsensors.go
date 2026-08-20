@@ -21,8 +21,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/mt-inside/go-lmsensors/bus"
-	sf "github.com/mt-inside/go-lmsensors/subfeature"
+	"github.com/deorth-kku/go-lmsensors/bus"
+	sf "github.com/deorth-kku/go-lmsensors/subfeature"
 )
 
 // LmSensorType is the type of sensor (eg Temperature or Fan RPM)

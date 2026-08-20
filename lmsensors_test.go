@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"testing"
 
-	sf "github.com/mt-inside/go-lmsensors/subfeature"
+	sf "github.com/deorth-kku/go-lmsensors/subfeature"
 )
 
 func TestGet(t *testing.T) {

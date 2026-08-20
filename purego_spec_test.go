@@ -9,8 +9,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/mt-inside/go-lmsensors/bus"
-	sf "github.com/mt-inside/go-lmsensors/subfeature"
+	"github.com/deorth-kku/go-lmsensors/bus"
+	sf "github.com/deorth-kku/go-lmsensors/subfeature"
 )
 
 func TestParseSysfsAttributeKeepsStableSubfeatureValues(t *testing.T) {

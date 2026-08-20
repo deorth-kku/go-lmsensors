@@ -3,7 +3,7 @@ generate:
 
 lint: generate
 	gofumpt -l -w .
-	goimports -local github.com/mt-inside/go-lmsensors -w .
+	goimports -local github.com/deorth-kku/go-lmsensors -w .
 	go vet ./...
 	staticcheck ./...
 	golangci-lint run ./... # Will never be able to --enable-all on code using CGO
